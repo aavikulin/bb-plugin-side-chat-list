@@ -1,0 +1,72 @@
+import { useEffect, useState } from 'react';
+import {
+  definePluginApp, useSdk, ThreadChat,
+  experimental_useAppPanel, experimental_InfoSection as InfoSection,
+  experimental_InfoList as InfoList, experimental_InfoListRow as InfoListRow,
+  experimental_Icon as Icon, experimental_THREAD_INFO_SECTION_GROUPS as GROUPS,
+  type ExperimentalThreadInfoProps, type ExperimentalThreadActionTabProps,
+} from '@get-bb/plugin-sdk/app';
+
+type Chat = { id: string; title: string | null; titleFallback: string | null; updatedAt: number };
+
+function SideChats({ threadId }: ExperimentalThreadInfoProps) {
+  const sdk = useSdk();
+  const panel = experimental_useAppPanel();
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let refreshing = false;
+    const retryAfter = new Map<string, number>();
+    async function refresh() {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const all: Chat[] = [];
+        let offset = 0;
+        for (;;) {
+          const page = await sdk.threads.list({ sourceThreadId: threadId, originKind: 'fork', originPluginId: 'side-chat', includeHidden: true, archived: false, limit: 100, offset });
+          all.push(...page);
+          if (page.length < 100) break;
+          offset += page.length;
+        }
+        if (active) { setChats(all.sort((a, b) => b.updatedAt - a.updatedAt)); setError(false); }
+        try { for (let i = 0; active && i < all.length; i += 100) {
+          const candidates = all.slice(i, i + 100).filter(chat => (chat.title || chat.titleFallback) && (retryAfter.get(chat.id) || 0) <= Date.now());
+          if (!candidates.length) continue;
+          const metadata = await sdk.threads.experimental_listPluginMetadata({ threadIds: candidates.map(chat => chat.id) });
+          const named = new Set(metadata.threads.filter(row => row.metadata.titleGenerated === true).map(row => row.threadId));
+          for (const chat of candidates) {
+            if (!active) break;
+            if (named.has(chat.id)) continue;
+            try {
+              await sdk.threads.experimental_regenerateTitle({ threadId: chat.id });
+              await sdk.threads.updatePluginMetadata({ threadId: chat.id, set: { titleGenerated: true } });
+            } catch {
+              retryAfter.set(chat.id, Date.now() + 5 * 60 * 1000);
+            }
+          }
+        } } catch (error) { console.error('Не удалось обновить названия боковых чатов:', error); }
+      } catch { if (active) setError(true); }
+      finally { refreshing = false; }
+    }
+    setChats([]); setError(false); void refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [sdk, threadId]);
+  if (!chats.length && !error) return null;
+  return <InfoSection label="Боковые чаты" count={chats.length}>
+    {error && <p role="status">Не удалось загрузить боковые чаты. Повторяем попытку…</p>}
+    <InfoList items={chats} getKey={chat => chat.id} renderItem={chat =>
+      <InfoListRow leading={<Icon name="SideChat" />} name={chat.title || chat.titleFallback || 'Боковой чат'} onSelect={() => panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: chat.title || chat.titleFallback || 'Боковой чат', params: { threadId: chat.id } })} />
+    } />
+  </InfoSection>;
+}
+function ChatTab({ params }: ExperimentalThreadActionTabProps) {
+  if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.threadId !== 'string') return <p>Чат недоступен.</p>;
+  return <ThreadChat threadId={params.threadId} variant="compact" layout="contained" permissionPolicy="editable" className="min-h-0 flex-1" />;
+}
+export default definePluginApp(app => {
+  app.slots.experimental_threadInfoSection({ id: 'side-chats', group: GROUPS.related, component: SideChats });
+  app.slots.experimental_tab({ id: 'chat', context: { kind: 'thread' }, availability: 'action', title: 'Боковой чат', icon: 'SideChat', layout: 'flush', component: ChatTab });
+});
