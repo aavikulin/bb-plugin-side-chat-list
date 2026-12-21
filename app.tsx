@@ -1,19 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   definePluginApp, useSdk, ThreadChat,
   experimental_useAppPanel, experimental_InfoSection as InfoSection,
   experimental_InfoList as InfoList, experimental_InfoListRow as InfoListRow,
   experimental_Icon as Icon, experimental_THREAD_INFO_SECTION_GROUPS as GROUPS,
-  type ExperimentalThreadInfoProps, type ExperimentalThreadActionTabProps,
+  type ExperimentalThreadActionTabProps,
 } from '@get-bb/plugin-sdk/app';
 
 type Chat = { id: string; title: string | null; titleFallback: string | null; updatedAt: number };
 
-function SideChats({ threadId }: ExperimentalThreadInfoProps) {
+function SideChats({ threadId }: { threadId: string }) {
   const sdk = useSdk();
   const panel = experimental_useAppPanel();
   const [chats, setChats] = useState<Chat[]>([]);
   const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
     let refreshing = false;
@@ -24,13 +25,16 @@ function SideChats({ threadId }: ExperimentalThreadInfoProps) {
       try {
         const all: Chat[] = [];
         let offset = 0;
+        for (const originPluginId of ['side-chat', 'side-chat-list']) {
+        offset = 0;
         for (;;) {
-          const page = await sdk.threads.list({ sourceThreadId: threadId, originKind: 'fork', originPluginId: 'side-chat', includeHidden: true, archived: false, limit: 100, offset });
+          const page = await sdk.threads.list({ sourceThreadId: threadId, originKind: 'fork', originPluginId, includeHidden: true, archived: false, limit: 100, offset });
           all.push(...page);
           if (page.length < 100) break;
           offset += page.length;
         }
-        if (active) { setChats(all.sort((a, b) => b.updatedAt - a.updatedAt)); setError(false); }
+        }
+        if (active) { setChats(all.sort((a, b) => b.updatedAt - a.updatedAt)); setError(false); setLoading(false); }
         try { for (let i = 0; active && i < all.length; i += 100) {
           const candidates = all.slice(i, i + 100).filter(chat => (chat.title || chat.titleFallback) && (retryAfter.get(chat.id) || 0) <= Date.now());
           if (!candidates.length) continue;
@@ -47,24 +51,37 @@ function SideChats({ threadId }: ExperimentalThreadInfoProps) {
             }
           }
         } } catch (error) { console.error('Не удалось обновить названия боковых чатов:', error); }
-      } catch { if (active) setError(true); }
+      } catch { if (active) { setError(true); setLoading(false); } }
       finally { refreshing = false; }
     }
-    setChats([]); setError(false); void refresh();
+    setChats([]); setError(false); setLoading(true); void refresh();
     const timer = window.setInterval(refresh, 15000);
     return () => { active = false; window.clearInterval(timer); };
   }, [sdk, threadId]);
-  if (!chats.length && !error) return null;
   return <InfoSection label="Боковые чаты" count={chats.length}>
     {error && <p role="status">Не удалось загрузить боковые чаты. Повторяем попытку…</p>}
+    {!chats.length && !error && <p>{loading ? 'Загрузка…' : 'Пока нет боковых чатов.'}</p>}
     <InfoList items={chats} getKey={chat => chat.id} renderItem={chat =>
       <InfoListRow leading={<Icon name="SideChat" />} name={chat.title || chat.titleFallback || 'Боковой чат'} onSelect={() => panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: chat.title || chat.titleFallback || 'Боковой чат', params: { threadId: chat.id } })} />
     } />
   </InfoSection>;
 }
-function ChatTab({ params }: ExperimentalThreadActionTabProps) {
-  if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.threadId !== 'string') return <p>Чат недоступен.</p>;
-  return <ThreadChat threadId={params.threadId} variant="compact" layout="contained" permissionPolicy="editable" className="min-h-0 flex-1" />;
+function ChatTab({ params, threadId }: ExperimentalThreadActionTabProps) {
+  const sdk = useSdk();
+  const panel = experimental_useAppPanel();
+  const started = useRef(false);
+  const [error, setError] = useState(false);
+  const chatId = params && typeof params === 'object' && !Array.isArray(params) && typeof params.threadId === 'string' ? params.threadId : null;
+  useEffect(() => {
+    if (chatId || started.current) return;
+    started.current = true;
+    const emptyTab = panel.getTabs().tabs.find(tab => tab.detail.kind === 'plugin' && tab.detail.pluginId === 'side-chat-list' && tab.detail.tab.id === 'chat' && tab.detail.params === null);
+    void sdk.threads.fork({ sourceThreadId: threadId, visibility: 'hidden', lifecycleOwnerThreadId: threadId }).then(chat => {
+      if (panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: 'Боковой чат', params: { threadId: chat.id } }) && emptyTab) panel.closeTab(emptyTab.key);
+    }).catch(() => setError(true));
+  }, [chatId, panel, sdk, threadId]);
+  if (!chatId) return <p role="status">{error ? 'Не удалось создать боковой чат. Закройте вкладку и попробуйте снова.' : 'Создаём боковой чат…'}</p>;
+  return <ThreadChat threadId={chatId} variant="compact" layout="contained" permissionPolicy="editable" className="min-h-0 flex-1" />;
 }
 export default definePluginApp(app => {
   app.slots.experimental_threadInfoSection({ id: 'side-chats', group: GROUPS.related, component: SideChats });
