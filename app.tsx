@@ -60,7 +60,7 @@ function SideChats({ threadId }: { threadId: string }) {
   }, [sdk, threadId]);
   return <InfoSection label="Боковые чаты" count={chats.length}>
     {error && <p role="status">Не удалось загрузить боковые чаты. Повторяем попытку…</p>}
-    {!chats.length && !error && <p>{loading ? 'Загрузка…' : 'Пока нет боковых чатов.'}</p>}
+    {!chats.length && !error && <p className="text-xs">{loading ? 'Загрузка…' : 'Пока нет боковых чатов.'}</p>}
     <InfoList items={chats} getKey={chat => chat.id} renderItem={chat =>
       <InfoListRow leading={<Icon name="SideChat" />} name={chat.title || chat.titleFallback || 'Боковой чат'} onSelect={() => panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: chat.title || chat.titleFallback || 'Боковой чат', params: { threadId: chat.id } })} />
     } />
