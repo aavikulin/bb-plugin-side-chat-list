@@ -15,10 +15,11 @@ function SideChats({ threadId }: { threadId: string }) {
   const [chats, setChats] = useState<Chat[]>([]);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [names, setNames] = useState<Record<string, string>>({});
   useEffect(() => {
     let active = true;
     let refreshing = false;
-    const retryAfter = new Map<string, number>();
+    const derivedNames = new Map<string, string>();
     async function refresh() {
       if (refreshing) return;
       refreshing = true;
@@ -35,26 +36,31 @@ function SideChats({ threadId }: { threadId: string }) {
         }
         }
         if (active) { setChats(all.sort((a, b) => b.updatedAt - a.updatedAt)); setError(false); setLoading(false); }
-        try { for (let i = 0; active && i < all.length; i += 100) {
-          const candidates = all.slice(i, i + 100).filter(chat => (chat.title || chat.titleFallback) && (retryAfter.get(chat.id) || 0) <= Date.now());
-          if (!candidates.length) continue;
-          const metadata = await sdk.threads.experimental_listPluginMetadata({ threadIds: candidates.map(chat => chat.id) });
-          const named = new Set(metadata.threads.filter(row => row.metadata.titleGenerated === true).map(row => row.threadId));
-          for (const chat of candidates) {
-            if (!active) break;
-            if (named.has(chat.id)) continue;
-            try {
-              await sdk.threads.experimental_regenerateTitle({ threadId: chat.id });
-              await sdk.threads.updatePluginMetadata({ threadId: chat.id, set: { titleGenerated: true } });
-            } catch {
-              retryAfter.set(chat.id, Date.now() + 5 * 60 * 1000);
+        await Promise.all(all.filter(chat => !chat.title && !derivedNames.has(chat.id)).map(async chat => {
+          try {
+            let afterSeq = 0;
+            for (;;) {
+              const events = await sdk.threads.events.list({ threadId: chat.id, types: ['client/turn/requested'], afterSeq, limit: 100 });
+              for (const event of events) {
+                const data = event.data as { initiator?: string; input?: Array<{ type?: string; text?: string }> };
+                if (data.initiator !== 'user') continue;
+                const text = data.input?.filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text).join(' ').replace(/\s+/g, ' ').trim();
+                if (text) {
+                  const chars = Array.from(text);
+                  derivedNames.set(chat.id, chars.length > 48 ? chars.slice(0, 47).join('').trimEnd() + '…' : text);
+                  return;
+                }
+              }
+              if (events.length < 100) return;
+              afterSeq = events[events.length - 1].seq;
             }
-          }
-        } } catch (error) { console.error('Не удалось обновить названия боковых чатов:', error); }
+          } catch (error) { console.error('Не удалось получить название бокового чата:', error); }
+        }));
+        if (active) setNames(Object.fromEntries(derivedNames));
       } catch { if (active) { setError(true); setLoading(false); } }
       finally { refreshing = false; }
     }
-    setChats([]); setError(false); setLoading(true); void refresh();
+    setChats([]); setNames({}); setError(false); setLoading(true); void refresh();
     const timer = window.setInterval(refresh, 15000);
     return () => { active = false; window.clearInterval(timer); };
   }, [sdk, threadId]);
@@ -62,7 +68,7 @@ function SideChats({ threadId }: { threadId: string }) {
     {error && <p role="status">Не удалось загрузить боковые чаты. Повторяем попытку…</p>}
     {!chats.length && !error && <p className="text-xs">{loading ? 'Загрузка…' : 'Пока нет боковых чатов.'}</p>}
     <InfoList items={chats} getKey={chat => chat.id} renderItem={chat =>
-      <InfoListRow leading={<Icon name="SideChat" />} name={chat.title || chat.titleFallback || 'Боковой чат'} onSelect={() => panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: chat.title || chat.titleFallback || 'Боковой чат', params: { threadId: chat.id } })} />
+      <InfoListRow leading={<Icon name="SideChat" />} name={chat.title || names[chat.id] || chat.titleFallback || 'Боковой чат'} onSelect={() => panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: chat.title || names[chat.id] || chat.titleFallback || 'Боковой чат', params: { threadId: chat.id } })} />
     } />
   </InfoSection>;
 }
