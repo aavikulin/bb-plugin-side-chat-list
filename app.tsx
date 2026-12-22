@@ -77,16 +77,22 @@ function ChatTab({ params, threadId }: ExperimentalThreadActionTabProps) {
   const panel = experimental_useAppPanel();
   const started = useRef(false);
   const [error, setError] = useState(false);
-  const chatId = params && typeof params === 'object' && !Array.isArray(params) && typeof params.threadId === 'string' ? params.threadId : null;
+  const [createdChatId, setCreatedChatId] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
+  const chatId = params && typeof params === 'object' && !Array.isArray(params) && typeof params.threadId === 'string' ? params.threadId : createdChatId;
   useEffect(() => {
     if (chatId || started.current) return;
     started.current = true;
+    const timer = window.setTimeout(() => setSlow(true), 30000);
     const emptyTab = panel.getTabs().tabs.find(tab => tab.detail.kind === 'plugin' && tab.detail.pluginId === 'side-chat-list' && tab.detail.tab.id === 'chat' && tab.detail.params === null);
     void sdk.threads.fork({ sourceThreadId: threadId, visibility: 'hidden', lifecycleOwnerThreadId: threadId }).then(chat => {
+      window.clearTimeout(timer);
       if (panel.openTab({ tab: { id: 'chat', context: { kind: 'thread' }, availability: 'action' }, title: 'Боковой чат', params: { threadId: chat.id } }) && emptyTab) panel.closeTab(emptyTab.key);
-    }).catch(() => setError(true));
+      else setCreatedChatId(chat.id);
+    }).catch(error => { window.clearTimeout(timer); console.error('Не удалось создать боковой чат:', error); setError(true); });
+    return () => window.clearTimeout(timer);
   }, [chatId, panel, sdk, threadId]);
-  if (!chatId) return <p role="status">{error ? 'Не удалось создать боковой чат. Закройте вкладку и попробуйте снова.' : 'Создаём боковой чат…'}</p>;
+  if (!chatId) return <p role="status">{error ? 'Не удалось создать боковой чат. Закройте вкладку и попробуйте снова.' : slow ? 'Создание бокового чата занимает больше времени, чем обычно. Запрос ещё выполняется.' : 'Создаём боковой чат…'}</p>;
   return <ThreadChat threadId={chatId} variant="compact" layout="contained" permissionPolicy="editable" className="min-h-0 flex-1" />;
 }
 export default definePluginApp(app => {
